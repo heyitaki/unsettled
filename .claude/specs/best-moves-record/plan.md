@@ -9,7 +9,7 @@ Approved 2026-11-12. Mock-up: https://claude.ai/artifact/FXTAEV92eXLhZYSo7qsRSs 
 1. `Record your turn` / `Record Red's turn` (heading keeps Undo and Redo): turn order, context line, table, then a three-step rail.
 2. `Best moves`: the `Your best moves` / `Best moves for Red` label, the recommendations, and the notes. The `Dev deck: N left` and `Super cities count for production…` notes are gone.
 
-**The rail.** Three numbered circles joined by a hairline. A finished step is a bright green (`#22b14c`) disc with a white tick. The current step has a 2.5px ink border. A later step has a faint border and muted text.
+**The rail.** Three numbered circles (four with Special build) joined by a hairline. A finished step is a bright green (`#22b14c`) disc with a white tick. The current step has a 2.5px ink border. A later step has a faint border and muted text.
 
 - **1 · Roll.** Eleven dice buttons in one row (two rows of six on the phone), each with the pip dots under its number. The 7 is outlined in the accent and has an empty pip row so its number lines up. One tap records the roll. Once rolled the step folds to `Rolled 8` plus the production summary and a `Change` button. During a seven the discard lines and the robber prompt sit under the folded step.
 - **2 · Actions.** A hint (`a dev card can come before the roll` before the roll, `any order, as many as happened` after). Under it is a log of this turn's recorded actions, derived so that undo removes entries. Below that are the action tiles: `Trade`, `Buy dev card`, `Play dev card` (only when the player can play one: a typed playable card for the claimed player, a public dev card count for a rival, and never after a dev card was played this turn) and `Build structure`. They are glyph-over-label tiles with regular-weight text. A selected tile gets an accent border over a light accent fill. A tile opens its tray below the tiles, and tapping it again closes it.
@@ -26,11 +26,7 @@ Approved 2026-11-12. Mock-up: https://claude.ai/artifact/FXTAEV92eXLhZYSo7qsRSs 
 - **Year of Plenty** records on the second resource tap.
 - **Monopoly**: a resource, then a count per player prefilled with what is known of their hand, then `Record`.
 
-**Robber (seven and Knight).** While the hex pick is live, every number token except the robber's pulses, and with reduced motion it shows a static accent ring instead. A tap on the robber's own hex is ignored. When the claimed player is the one moving the robber, the advised hex gets its dashed ring automatically and a line names the suggested hex, the victim and the reason. When a hex is tapped:
-
-- **No candidates** (players other than the mover with a building on one of its corners and cards in hand): the move records at once.
-- **Otherwise:** a popover anchored at the hex lists the candidates (swatch, name, card count) and `Nobody`.
-- **Stolen card:** a five-resource row follows (with `Back`) only when the claimed player is the robber or the victim. Otherwise, tapping a name records it.
+**Robber (seven and Knight).** The Robber bullet of [`desktop/spec.md`](../desktop/spec.md) replaced this section.
 
 ## Second round of owner edits (2026-11-12)
 

@@ -37,7 +37,7 @@ export function isEmptyCorrection(correction: Correction): boolean {
   return Object.keys(correction.changes).length === 0 && correction.awards === undefined
 }
 
-/** The five and six player special building phase, asked when a screenshot import starts a game. Absent means off. */
+/** The five and six player special building phase, asked on a screenshot import and set in Players. Absent means off. */
 export interface SpecialBuildRule {
   /** `everyTurn`: after each turn every other player may build. `across`: after a turn, only the player three seats back builds, so each player gets one build where their turn would fall on a four player board. */
   timing: 'everyTurn' | 'across'
