@@ -224,9 +224,10 @@ jobs:
           fi
           exit 1
 
-      # Only a VALID build may reach the manifest, so this runs last. SITE_DISPATCH_TOKEN is the one
-      # dispatch-site.yml uses. A failure here is fixed by "Re-run failed jobs", which waits again
-      # (at once) and dispatches again.
+      # Runs after this build is VALID. A rebuild reads every tag on origin, so a push or another run
+      # can publish a pending build's number; that is harmless, because no phone runs a refused build.
+      # SITE_DISPATCH_TOKEN is the one dispatch-site.yml uses. A failure here is fixed by "Re-run
+      # failed jobs", which waits again (at once) and dispatches again.
       - name: Rebuild the site
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}

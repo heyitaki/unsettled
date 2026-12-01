@@ -70,6 +70,46 @@ function fixture() {
 }
 
 describe('release.yml', () => {
+  it('wires the store and verify jobs so only an accepted build dispatches the site', () => {
+    const job = (name) => {
+      const body = YML.split(`\n  ${name}:\n`)[1]?.split(/\n {2}\w/)[0] ?? ''
+      const [head, ...steps] = body.replace(/^ *#.*\n/gm, '').split(/^ {6}- /m)
+      return { head, steps }
+    }
+    const step = (job, name) => job.steps.find((s) => s.startsWith(`name: ${name}\n`)) ?? ''
+    const store = job('store')
+    const verify = job('verify')
+    const tag = step(store, 'Tag the build')
+    const upload = step(store, 'Upload')
+    const wait = step(verify, 'Wait for App Store Connect')
+    const rebuild = step(verify, 'Rebuild the site')
+
+    expect(store.steps[0]).toMatch(/^name: Require main\n/)
+    expect(store.head).toMatch(/^ {4}concurrency: testflight$/m)
+    expect(store.steps.find((s) => s.startsWith('uses: actions/checkout@'))).toMatch(/^ {10}fetch-depth: 0$/m)
+    expect(store.steps.indexOf(upload)).toBeGreaterThan(store.steps.indexOf(tag))
+    expect(upload).toMatch(/^ {8}continue-on-error: true$/m)
+    expect(upload).not.toMatch(/^ {8}if:/m)
+    expect(wait).toMatch(/^name: Wait for App Store Connect\n/)
+    expect(verify.steps.indexOf(rebuild)).toBeGreaterThan(verify.steps.indexOf(wait))
+    for (const s of [wait, rebuild]) expect(s).not.toMatch(/^ {8}(if|continue-on-error):/m)
+    expect(tag).not.toMatch(/^ {8}continue-on-error:/m)
+    for (const j of [store, verify]) expect(j.head).not.toMatch(/^ {4}continue-on-error:/m)
+
+    expect(verify.head).toMatch(/^ {4}needs: store$/m)
+    expect(verify.head).toContain("\n    if: ${{ always() && needs.store.outputs.tagged == 'true' }}\n")
+    expect(step(store, 'Pick the build number')).toMatch(/^ {8}id: number$/m)
+    expect(tag).toMatch(/^ {8}id: tag$/m)
+    const outputs = /^ {4}outputs:\n((?: {6}.+\n)+)/m.exec(store.head)?.[1] ?? ''
+    for (const [output, id] of [['build', 'number'], ['started', 'number'], ['tagged', 'tag']]) {
+      expect(outputs.split('\n')).toContain(`      ${output}: \${{ steps.${id}.outputs.${output} }}`)
+    }
+    const env = /^ {4}env:\n((?: {6}.+\n)+)/m.exec(verify.head)?.[1] ?? ''
+    for (const output of ['build', 'started']) {
+      expect(env.split('\n')).toContain(`      ${output.toUpperCase()}: \${{ needs.store.outputs.${output} }}`)
+    }
+  })
+
   it('runs only when dispatched', () => {
     expect(/^on:\n((?: .*\n)+)/m.exec(YML)?.[1]).toBe('  workflow_dispatch:\n')
   })
@@ -119,6 +159,7 @@ describe('Pick the build number', () => {
     const r = fixture()
     r.stub('date', `[[ "$*" == *%Y%m%d.%H%M* ]] && echo ${BUILD} || echo 2026-12-01T03:10:00Z`)
     expect(r.run(step).status).toBe(0)
+    expect(r.read('calls')).toBe('date -u +%Y-%m-%dT%H:%M:%SZ\ndate -u +%Y%m%d.%H%M\n')
     expect(r.read('output')).toContain(`build=${BUILD}\n`)
     r.git('push', '-q', 'origin', `HEAD:${TAG}`)
     expect(r.run(step).status).toBe(1)
@@ -163,6 +204,15 @@ describe('Tag the build', () => {
   })
 })
 
+describe('Upload', () => {
+  it('uploads the exported IPA to the configured app', () => {
+    const r = fixture()
+    r.stub('asc', 'exit 0')
+    expect(r.run('Upload', { BUNDLE_ID: 'b' }).status).toBe(0)
+    expect(r.read('calls')).toBe(`asc builds upload --app b --ipa ${r.dir}/App.ipa\n`)
+  })
+})
+
 describe('Wait for App Store Connect', () => {
   // `wait` is the exit status of `asc builds wait`, `list` the body of `asc builds list`.
   function verify(wait, list) {
@@ -170,6 +220,12 @@ describe('Wait for App Store Connect', () => {
     r.git('push', '-q', 'origin', `HEAD:${TAG}`)
     r.stub('asc', `case "$2" in wait) exit ${wait} ;; list) ${list} ;; esac`)
     const { status } = r.run('Wait for App Store Connect', { BUILD, STARTED: '2026-12-01T03:10:00Z', BUNDLE_ID: 'b' })
+    const calls = r.read('calls').trim().split('\n')
+    expect(calls).toHaveLength(wait === 0 ? 1 : 2)
+    expect(calls[0]).toBe(`asc builds wait --app b --build-number ${BUILD} --platform IOS --since 2026-12-01T03:10:00Z --fail-on-invalid --timeout 30m`)
+    if (wait !== 0) {
+      expect(calls[1]).toBe(`asc builds list --app b --platform IOS --build-number ${BUILD} --processing-state all --output json`)
+    }
     return { status, tagged: r.tagged() }
   }
   const state = (s) => `echo '{"data":[{"attributes":{"processingState":"${s}"}}]}'`
