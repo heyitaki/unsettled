@@ -44,15 +44,15 @@ describe('VersionLine', () => {
 
   it('adds the update link while the store update is set, and drops it when cleared', () => {
     act(() => updateOtaStatus({ bundleVersion: '1.0.521', storeUpdate: true }))
-    expect(lines()).toEqual(['Version 1.0.521 · Update in TestFlight'])
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('itms-beta://')
+    expect(lines()).toEqual(['Version 1.0.521 · Update in the App Store'])
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://apps.apple.com/app/id6834086821')
     act(() => updateOtaStatus({ storeUpdate: false }))
     expect(lines()).toEqual(['Version 1.0.521'])
   })
 
   it('shows the update link alone before the running label is known', () => {
     act(() => updateOtaStatus({ storeUpdate: true }))
-    expect(lines()).toEqual(['Update in TestFlight'])
+    expect(lines()).toEqual(['Update in the App Store'])
   })
 
   it('renders nothing outside the native build', () => {
