@@ -168,7 +168,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/tags/store/ios/$BUILD"
+          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/tags/store/ios/$BUILD" ||
+            { echo "::error::could not push store/ios/$BUILD, so nothing was uploaded. GitHub can refuse it when main gained a workflow edit during the build: dispatch a new run"; exit 1; }
           echo "tagged=true" >> "$GITHUB_OUTPUT"
 
       # An upload that reports failure may still have reached Apple, so `verify` decides the outcome
