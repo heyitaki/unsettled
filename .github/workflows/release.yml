@@ -155,6 +155,11 @@ jobs:
             echo "$plist carries $m ($v)"
             [[ "$v" == "$BUILD" && "$m" == "$MARKETING_VERSION" ]] || { echo "::error::$plist carries $m ($v), not $MARKETING_VERSION ($BUILD)"; exit 1; }
           done
+          # A shallow clone would count too few commits, and the app would take older bundles as newer.
+          label=$(unzip -p "$RUNNER_TEMP/App.ipa" 'Payload/*.app/capacitor.config.json' | jq -r .plugins.CapacitorUpdater.version)
+          want=1.0.$(git rev-list --count "$GITHUB_SHA")
+          [[ "$label" == "$want" ]] || { echo "::error::the built-in OTA label is $label, not $want"; exit 1; }
+          echo "built-in OTA label $label"
 
       # Tag before uploading, so every build that may have reached Apple has a tag; a refused push
       # fails here and nothing is uploaded.

@@ -240,16 +240,22 @@ describe('Archive', () => {
 
 describe('Export', () => {
   it.each([
-    ['the picked numbers', BUILD, '1.1', BUILD, 0],
-    ['another build number', '1', '1.1', BUILD, 1],
-    ['another version', BUILD, '1.0', BUILD, 1],
-    ['an extension with another build number', BUILD, '1.1', '1', 1],
-  ])('checks an IPA with %s', (_, build, version, extension, status) => {
+    ['the picked numbers', BUILD, '1.1', BUILD, '1.0.1', 0],
+    ['another build number', '1', '1.1', BUILD, '1.0.1', 1],
+    ['another version', BUILD, '1.0', BUILD, '1.0.1', 1],
+    ['an extension with another build number', BUILD, '1.1', '1', '1.0.1', 1],
+    ['another OTA label', BUILD, '1.1', BUILD, '1.0.2', 1],
+  ])('checks an IPA with %s', (_, build, version, extension, label, status) => {
     const r = fixture()
     r.stub('asc', 'exit 0')
-    r.stub('unzip', `[[ "$3" == *.appex/* ]] && echo ${extension} || echo ${build}`)
+    r.stub('unzip', `case "$3" in
+      *.json) echo '{"plugins":{"CapacitorUpdater":{"version":"${label}"}}}' ;;
+      *.appex/*) echo ${extension} ;;
+      *) echo ${build} ;;
+    esac`)
     r.stub('plutil', `[[ "$2" == CFBundleVersion ]] && cat "$4" || echo ${version}`)
-    expect(r.run('Export', { BUILD, MARKETING_VERSION: '1.1' }).status).toBe(status)
+    const vars = { BUILD, MARKETING_VERSION: '1.1', GITHUB_SHA: r.git('rev-parse', 'HEAD') }
+    expect(r.run('Export', vars).status).toBe(status)
   })
 })
 
