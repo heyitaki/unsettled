@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the dispatched commit of main for TestFlight. `store` (macOS) pushes the plain tag
+# Builds main's tip for TestFlight. `store` (macOS) pushes the plain tag
 # `store/ios/<build>` at that commit before it uploads, because tools/ota/publish.mjs reads those
 # tags to decide which phones may take an OTA bundle. `verify` (Ubuntu) waits for App Store Connect
 # to accept the build, then has the site rebuild so the OTA manifest reads the new tag.
@@ -17,6 +17,8 @@ env:
 
 jobs:
   store:
+    # Here and not in a step: a job that starts takes its place in the concurrency group.
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     # One at a time, so two runs never pick the same minute as their build number; a newer dispatch
     # replaces any run still queued behind it.
@@ -29,12 +31,15 @@ jobs:
       started: ${{ steps.number.outputs.started }}
       tagged: ${{ steps.tag.outputs.tagged }}
     steps:
-      - name: Require main
+      # A run whose commit main has passed (a re-run, or one that waited in the queue) would tag old
+      # code as the newest build.
+      - name: Require main's tip
         run: |
-          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::store builds run from main, not $GITHUB_REF"; exit 1; }
+          tip=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          [[ "$GITHUB_SHA" == "$tip" ]] || { echo "::error::$GITHUB_SHA is not main's tip ($tip); dispatch a new run"; exit 1; }
 
-      # Full history: the built-in OTA label counts commits. Only the tag push gets the write token;
-      # install scripts and build phases never see it.
+      # Full history: the built-in OTA label counts commits. The write token stays out of
+      # .git/config, where install scripts and build phases could read it; only the tag push gets it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
@@ -143,11 +148,13 @@ jobs:
         run: |
           asc xcode export --archive-path "$RUNNER_TEMP/App.xcarchive" \
             --export-options "$RUNNER_TEMP/signing/ExportOptions.plist" --ipa-path "$RUNNER_TEMP/App.ipa" > /dev/null
-          unzip -p "$RUNNER_TEMP/App.ipa" 'Payload/*.app/Info.plist' > "$RUNNER_TEMP/Info.plist"
-          v=$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/Info.plist")
-          m=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/Info.plist")
-          echo "IPA version $m build $v, expected $MARKETING_VERSION build $BUILD"
-          [[ "$v" == "$BUILD" && "$m" == "$MARKETING_VERSION" ]] || { echo "::error::the IPA carries $m ($v), not $MARKETING_VERSION ($BUILD)"; exit 1; }
+          for plist in 'Payload/*.app/Info.plist' 'Payload/*.app/PlugIns/*.appex/Info.plist'; do
+            unzip -p "$RUNNER_TEMP/App.ipa" "$plist" > "$RUNNER_TEMP/Info.plist"
+            v=$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/Info.plist")
+            m=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/Info.plist")
+            echo "$plist carries $m ($v)"
+            [[ "$v" == "$BUILD" && "$m" == "$MARKETING_VERSION" ]] || { echo "::error::$plist carries $m ($v), not $MARKETING_VERSION ($BUILD)"; exit 1; }
+          done
 
       # Tag before uploading, so every build that may have reached Apple has a tag; a refused push
       # fails here and nothing is uploaded.
@@ -202,7 +209,7 @@ jobs:
           mkdir -p bin && install -m 755 "$f" bin/asc && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Nobody can install an INVALID or FAILED build, so its tag goes. A timeout or a build that
-      # never appeared keeps the tag, which only withholds OTA bundles until the next store build;
+      # never appeared keeps the tag, which at worst withholds OTA bundles until the next store build;
       # the ios-release skill has the recovery.
       - name: Wait for App Store Connect
         env:
@@ -217,6 +224,8 @@ jobs:
           # Without an explicit state filter App Store Connect may leave out INVALID and FAILED builds.
           state=$(asc builds list --app "$BUNDLE_ID" --platform IOS --build-number "$BUILD" --processing-state all \
             --output json | jq -r '.data[0].attributes.processingState // empty') || state=
+          # The wait can also fail after the build became VALID, on an App Store Connect error.
+          [[ "$state" != VALID ]] || exit 0
           echo "::error::build $BUILD did not become VALID (state: ${state:-not found})"
           if [[ "$state" == INVALID || "$state" == FAILED ]]; then
             git push origin ":refs/tags/store/ios/$BUILD"
