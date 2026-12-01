@@ -1,0 +1,233 @@
+name: Release
+
+# Builds the dispatched commit of main for TestFlight. `store` (macOS) pushes the plain tag
+# `store/ios/<build>` at that commit before it uploads, because tools/ota/publish.mjs reads those
+# tags to decide which phones may take an OTA bundle. `verify` (Ubuntu) waits for App Store Connect
+# to accept the build, then has the site rebuild so the OTA manifest reads the new tag.
+# Per-app values live in .github/app.env. Recovering a red run: the global `ios-release` skill.
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ASC_TELEMETRY_DISABLED: 1
+
+jobs:
+  store:
+    runs-on: macos-26
+    # One at a time, so two runs never pick the same minute as their build number; a newer dispatch
+    # replaces any run still queued behind it.
+    concurrency: testflight
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    outputs:
+      build: ${{ steps.number.outputs.build }}
+      started: ${{ steps.number.outputs.started }}
+      tagged: ${{ steps.tag.outputs.tagged }}
+    steps:
+      - name: Require main
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::store builds run from main, not $GITHUB_REF"; exit 1; }
+
+      # Full history: the built-in OTA label counts commits. Only the tag push gets the write token;
+      # install scripts and build phases never see it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: cat .github/app.env >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: xcodebuild -version
+      - run: npm ci
+      - run: npm run ios:build
+
+      # cap sync rewriting a tracked file (Package.swift, say) means the committed ios/App/ does not
+      # describe this binary, so the fingerprint the OTA publish reads from the tag would be wrong.
+      - name: Check the tracked files
+        run: |
+          dirty=$(git status --porcelain --untracked-files=no)
+          [[ -z "$dirty" ]] || { echo "::error::ios:build changed tracked files; commit them first"; echo "$dirty"; exit 1; }
+
+      # The hashes are pinned in app.env, not read from the release's checksum file, so a replaced
+      # release asset fails here. app.env is appended to GITHUB_ENV, which takes no comment lines.
+      - name: Install asc
+        run: |
+          cd "$RUNNER_TEMP"
+          f=asc_${ASC_VERSION}_macOS_arm64
+          curl -fsSLO "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/$ASC_VERSION/$f"
+          echo "$ASC_SHA256_MACOS_ARM64  $f" | shasum -a 256 -c
+          mkdir -p bin && install -m 755 "$f" bin/asc && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The UTC time: phones compare builds as one integer (20261201.0310 is 202612010310).
+      - name: Pick the build number
+        id: number
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          build=$(date -u +%Y%m%d.%H%M)
+          echo "BUILD=$build, started $started"
+          rc=0; git ls-remote --exit-code --tags origin "refs/tags/store/ios/$build" > /dev/null || rc=$?
+          [[ $rc == 2 ]] || { echo "::error::store/ios/$build exists or origin is unreachable (ls-remote exit $rc)"; exit 1; }
+          echo "BUILD=$build" >> "$GITHUB_ENV"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "started=$started" >> "$GITHUB_OUTPUT"
+
+      # The team has no registered devices, so automatic signing cannot archive (it signs for
+      # development first), so the app and extension targets are signed manually; package targets
+      # keep their own settings. A missing profile fails the run rather than minting one.
+      - name: Install signing material
+        env:
+          DIST_P12_BASE64: ${{ secrets.DIST_P12_BASE64 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          s=$RUNNER_TEMP/signing
+          mkdir -p "$s"
+          base64 -d <<<"$DIST_P12_BASE64" > "$s/dist.p12"
+          # The identity's name ("Apple Distribution: <name> (<team>)") is the owner's legal name and
+          # the logs are public: mask it for the rest of the job before any signing tool can print it.
+          # /usr/bin/openssl is LibreSSL, which reads the .p12's legacy ciphers without -legacy.
+          # utf8,sep_multiline prints each field unescaped on its own line, as signing tools print it.
+          subject=$(/usr/bin/openssl pkcs12 -in "$s/dist.p12" -nokeys -clcerts -passin env:DIST_P12_PASSWORD 2> /dev/null |
+            /usr/bin/openssl x509 -noout -subject -nameopt utf8,sep_multiline,sname) || subject=
+          name=$(sed -nE 's/^ *CN=[^:]+: (.+) \([A-Z0-9]+\)$/\1/p' <<<"$subject")
+          [[ -n "$name" ]] || { echo "::error::cannot read the signing identity's name to mask it"; exit 1; }
+          echo "::add-mask::$name"
+          printf %s "$DIST_P12_PASSWORD" > "$s/p12-password"
+          printf %s "$(uuidgen)" > "$s/keychain-password"
+          asc signing keychain install --identity "$s/dist.p12" --identity-password-file "$s/p12-password" \
+            --keychain "$RUNNER_TEMP/release.keychain-db" --keychain-password-file "$s/keychain-password" \
+            --add-to-search-list --confirm > /dev/null
+          rm "$s/dist.p12" "$s/p12-password" "$s/keychain-password"
+          profiles=()
+          for id in $BUNDLE_ID $EXTENSION_BUNDLE_IDS; do
+            asc signing fetch --bundle-id "$id" --profile-type IOS_APP_STORE --output "$s/$id" > "$s/$id.json"
+            profile=$(jq -r .profileFile "$s/$id.json")
+            asc profiles local install --path "$profile" > /dev/null
+            profiles+=(--profile "$profile")
+          done
+          # The Debug configurations use ios/debug.xcconfig, outside the project directory, and the
+          # plan refuses it unauthorized even when limited to Release.
+          asc xcode signing plan --project "$XCODE_PROJECT" "${profiles[@]}" --configuration Release \
+            --allow-external-xcconfig \
+            --export-options-out "$s/ExportOptions.plist" --state-dir "$s/plan" > "$s/plan.json"
+          jq '{ready, blockers, changes: [.changes[] | "\(.target) \(.setting)=\(.newValue)"]}' "$s/plan.json"
+          # plan exits 0 when it is blocked.
+          jq -e '.ready == true' "$s/plan.json" > /dev/null || { echo "::error::signing plan is not ready"; exit 1; }
+          asc xcode signing apply --plan "$s/plan/plan.json" --allow-external-xcconfig --confirm > /dev/null
+          # Xcode defaults this to YES and would renumber the build.
+          /usr/libexec/PlistBuddy -c 'Add :manageAppVersionAndBuildNumber bool false' "$s/ExportOptions.plist"
+
+      # The marketing version comes from app.env because ios/App/ is part of the native fingerprint:
+      # bumping it in the project would cut phones on earlier builds off from OTA bundles.
+      # xcbeautify --quieter shows only build errors, so a failure also prints the raw log's tail,
+      # where asc's own errors land.
+      - name: Archive
+        run: |
+          asc xcode archive --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME" --configuration Release \
+            --destination generic/platform=iOS --archive-path "$RUNNER_TEMP/App.xcarchive" \
+            --xcodebuild-flag="CURRENT_PROJECT_VERSION=$BUILD" --xcodebuild-flag="MARKETING_VERSION=$MARKETING_VERSION" \
+            2>&1 > "$RUNNER_TEMP/archive.json" | tee "$RUNNER_TEMP/archive.log" | xcbeautify --quieter ||
+            { tail -40 "$RUNNER_TEMP/archive.log"; exit 1; }
+
+      - name: Export
+        run: |
+          asc xcode export --archive-path "$RUNNER_TEMP/App.xcarchive" \
+            --export-options "$RUNNER_TEMP/signing/ExportOptions.plist" --ipa-path "$RUNNER_TEMP/App.ipa" > /dev/null
+          unzip -p "$RUNNER_TEMP/App.ipa" 'Payload/*.app/Info.plist' > "$RUNNER_TEMP/Info.plist"
+          v=$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/Info.plist")
+          m=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/Info.plist")
+          echo "IPA version $m build $v, expected $MARKETING_VERSION build $BUILD"
+          [[ "$v" == "$BUILD" && "$m" == "$MARKETING_VERSION" ]] || { echo "::error::the IPA carries $m ($v), not $MARKETING_VERSION ($BUILD)"; exit 1; }
+
+      # Tag before uploading, so every build that may have reached Apple has a tag; a refused push
+      # fails here and nothing is uploaded.
+      - name: Tag the build
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/tags/store/ios/$BUILD"
+          echo "tagged=true" >> "$GITHUB_OUTPUT"
+
+      # An upload that reports failure may still have reached Apple, so `verify` decides the outcome
+      # and this job never deletes the tag. The internal group "Me" has access to all builds, so it
+      # gets this one once processing finishes.
+      - name: Upload
+        continue-on-error: true
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+        run: asc builds upload --app "$BUNDLE_ID" --ipa "$RUNNER_TEMP/App.ipa"
+
+      # The runner is discarded after the job, so a failed cleanup must not fail it.
+      - name: Delete the keychain
+        if: always()
+        continue-on-error: true
+        run: asc signing keychain delete --keychain "$RUNNER_TEMP/release.keychain-db" --confirm > /dev/null
+
+  verify:
+    needs: store
+    # A tagged build may have reached Apple even if the store job was cancelled or timed out after
+    # the tag push.
+    if: ${{ always() && needs.store.outputs.tagged == 'true' }}
+    runs-on: ubuntu-latest
+    # Deletes the tag of a build Apple rejected.
+    permissions:
+      contents: write
+    timeout-minutes: 45
+    env:
+      BUILD: ${{ needs.store.outputs.build }}
+      STARTED: ${{ needs.store.outputs.started }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: cat .github/app.env >> "$GITHUB_ENV"
+
+      - name: Install asc
+        run: |
+          cd "$RUNNER_TEMP"
+          f=asc_${ASC_VERSION}_linux_amd64
+          curl -fsSLO "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/$ASC_VERSION/$f"
+          echo "$ASC_SHA256_LINUX_AMD64  $f" | shasum -a 256 -c
+          mkdir -p bin && install -m 755 "$f" bin/asc && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Nobody can install an INVALID or FAILED build, so its tag goes. A timeout or a build that
+      # never appeared keeps the tag, which only withholds OTA bundles until the next store build;
+      # the ios-release skill has the recovery.
+      - name: Wait for App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          if asc builds wait --app "$BUNDLE_ID" --build-number "$BUILD" --platform IOS --since "$STARTED" \
+            --fail-on-invalid --timeout 30m; then
+            exit 0
+          fi
+          # Without an explicit state filter App Store Connect may leave out INVALID and FAILED builds.
+          state=$(asc builds list --app "$BUNDLE_ID" --platform IOS --build-number "$BUILD" --processing-state all \
+            --output json | jq -r '.data[0].attributes.processingState // empty') || state=
+          echo "::error::build $BUILD did not become VALID (state: ${state:-not found})"
+          if [[ "$state" == INVALID || "$state" == FAILED ]]; then
+            git push origin ":refs/tags/store/ios/$BUILD"
+            echo "Deleted store/ios/$BUILD"
+          fi
+          exit 1
+
+      # Only a VALID build may reach the manifest, so this runs last. SITE_DISPATCH_TOKEN is the one
+      # dispatch-site.yml uses. A failure here is fixed by "Re-run failed jobs", which waits again
+      # (at once) and dispatches again.
+      - name: Rebuild the site
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: gh api repos/heyitaki/heyitaki.github.io/dispatches -f event_type=unsettled-update

@@ -27,7 +27,7 @@ const BASE = {
   'ios/App/CapApp-SPM/Package.swift':
     '.package(name: "CapacitorApp", path: "../../../node_modules/@capacitor/app"),\n' +
     '.package(name: "CapgoCapacitorUpdater", path: "../../../node_modules/@capgo/capacitor-updater")\n',
-  'ios/archive.sh': '#!/bin/sh\n',
+  'ios/debug.xcconfig': 'CAPACITOR_DEBUG = true\n',
   'package-lock.json': lock('8.54.2'),
   'capacitor.config.ts': 'export default {}\n',
   'ota/keys/bundle.pub': 'key one\n',
@@ -106,10 +106,10 @@ describe('minNativeBuild', () => {
     expect(minNativeBuild(r.dir)).toBe(SENTINEL)
   })
 
-  it('keeps the fingerprint across an ios/archive.sh change', () => {
+  it('keeps the fingerprint across an ios/debug.xcconfig change', () => {
     const r = fixture()
     r.tag('20261101.0900')
-    r.commit({ 'ios/archive.sh': '#!/bin/sh\necho archive\n' })
+    r.commit({ 'ios/debug.xcconfig': 'CAPACITOR_DEBUG = false\n' })
     expect(minNativeBuild(r.dir)).toBe(202611010900)
   })
 
