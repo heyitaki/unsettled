@@ -100,10 +100,14 @@ export function AnalysisPanel({ className = 'panel analysis-panel', onBuild }: {
     dispatch({ type: 'highlight', marks })
   }
 
+  // Judged at render, never in an effect: a handler moves `own` before the
+  // effect of an earlier render (a hover's, say) runs, which would then take
+  // this panel's own marks for someone else's and drop the row just chosen.
+  const foreign = state.highlight !== own.current
   // Hover must leave highlights from other panels in place.
   const pinned = selectedPick !== null
     || selectedLikelyGone
-    || (state.highlight !== null && state.highlight !== own.current)
+    || (state.highlight !== null && foreign)
   // A hover is a preview, not a choice: it paints only while nothing is pinned
   // (spec DB2). A tap's compatibility mouseenter is harmless, since the click
   // that follows selects the very row the preview just painted.
@@ -129,10 +133,10 @@ export function AnalysisPanel({ className = 'panel analysis-panel', onBuild }: {
     return () => dispatch({ type: 'highlight', marks: null })
   }, [board, state.viewedPick, dispatch])
   useEffect(() => {
-    if (state.highlight === own.current) return
+    if (!foreign) return
     setSelectedPick(null)
     setSelectedLikelyGone(false)
-  }, [state.highlight])
+  }, [state.highlight, foreign])
 
   const playerColor = (id: string) =>
     board.players.find((player) => player.id === id)?.color ?? '#8a7a63'
