@@ -164,12 +164,15 @@ export function BestMovesPanel({ className = 'panel analysis-panel' }: { classNa
   useLayoutEffect(() => {
     if (state.historyOpen) close()
   }, [state.historyOpen, close])
+  // Judged at render for the reason AnalysisPanel gives: a click moves `own`
+  // before a hover render's effect runs, which would drop the row just chosen.
+  const foreign = state.highlight !== own.current
   useEffect(() => {
-    if (state.highlight !== own.current) setSelected(null)
-  }, [state.highlight])
+    if (foreign) setSelected(null)
+  }, [state.highlight, foreign])
   // A selected row opens its buttons, which can land below the scroller's edge.
   useRevealRow(edges, '.analysis-row.current', selected)
-  const pinned = seven || playingKnight || (selected?.game === game) || (state.highlight !== null && state.highlight !== own.current)
+  const pinned = seven || playingKnight || (selected?.game === game) || (state.highlight !== null && foreign)
   const preview = (marks: HighlightMark[] | null) => { if (!coarse && !pinned) mark(marks) }
   const select = (card: MoveCard) => {
     const next = selected?.game === game && selected.id === card.id ? null : { game, id: card.id }
